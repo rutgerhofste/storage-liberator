@@ -1,0 +1,27 @@
+# Build output
+frontend/build/
+frontend/.svelte-kit/
+backend/bin/
+backend/server
+
+# Deps
+node_modules/
+frontend/.pnpm-store/
+
+# Go
+*.test
+*.out
+coverage.txt
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Env
+.env
+.env.local
+
+# Claude local overrides
+.claude/settings.local.json
