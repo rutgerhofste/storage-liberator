@@ -1,18 +1,36 @@
 # Storage Liberator
 
-A disk-space visualizer in the spirit of Disk Inventory X: a cushion treemap where every tile is a file, sized by bytes and colored by type, next to a sortable folder tree, search and filters. It runs in one small container and opens in your browser on localhost.
+A disk-space visualizer in the spirit of Disk Inventory X: a cushion treemap where every tile is a file, sized by bytes and colored by type, next to a sortable folder tree, search and filters. It is one small binary (or container) that opens in your browser on localhost.
 
 The treemap starts drawing within a second and fills in while the scan runs: big folders appear first as coarse blocks, details arrive as the walk goes deeper.
 
 ## Run it
 
+Pick the route for your machine. Both serve the same UI on <http://127.0.0.1:8080>.
+
+### On a Mac: the binary
+
+```bash
+go build -o storage-liberator ./cmd/server
+./storage-liberator --root "$HOME"
+```
+
+To include Photos, Mail and other protected folders, give your terminal app Full Disk Access (System Settings > Privacy & Security).
+
+Docker works on a Mac too, but it reads your files through the file share of Docker's VM, and that is slow. Measured on one MacBook (M-series):
+
+| Folder | Binary | Docker Desktop |
+|---|---|---|
+| Home folder, 2.1 million files | 25 s | 7 min 19 s |
+| Code folder, 250,000 files | 1.4 s | 11.5 s |
+
+### On Linux, a server or a NAS: Docker
+
 ```bash
 docker compose up --build
 ```
 
-Then open <http://localhost:8080>. The compose file mounts your home folder read-only at `/scan` and binds the UI to `127.0.0.1` only.
-
-Without compose:
+The compose file mounts your home folder read-only at `/scan` and binds the UI to `127.0.0.1` only. Without compose:
 
 ```bash
 docker build -t storage-liberator .
@@ -20,23 +38,7 @@ docker run --rm --read-only -p 127.0.0.1:8080:8080 \
   -e HOST_ROOT="$HOME" -v "$HOME:/scan:ro" storage-liberator
 ```
 
-`HOST_ROOT` tells the UI where `/scan` lives on your machine, so copied paths and "Show in Finder" point at real paths.
-
-### Faster on a Mac: run the binary directly
-
-Docker on macOS reads the mounted folder through a VM file share, which is the bottleneck, not the scanner. Measured on one MacBook (M-series, 2.1 million files):
-
-| How | Scan time |
-|---|---|
-| Native binary | 25 s |
-| Docker Desktop | 7 min 19 s |
-
-```bash
-go build -o storage-liberator ./cmd/server
-./storage-liberator --root "$HOME"      # UI on http://127.0.0.1:8080
-```
-
-On Linux (servers, NAS) Docker has no such penalty.
+`HOST_ROOT` tells the UI where `/scan` lives on the host, so copied paths and "Show in Finder" point at real paths. On Linux the container scans at native speed.
 
 ## What you get
 
