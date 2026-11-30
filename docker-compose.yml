@@ -1,0 +1,11 @@
+services:
+  storage-liberator:
+    build: .
+    image: storage-liberator:dev
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      HOST_ROOT: ${HOME}
+    volumes:
+      - ${HOME}:/scan:ro
+    read_only: true

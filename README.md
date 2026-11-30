@@ -1,87 +1,82 @@
 # Storage Liberator
 
-A modern, Dockerized spiritual successor to [Disk Inventory X](https://www.derlien.com/) — the classic macOS disk-space visualizer by Tjark Derlien.
+A disk-space visualizer in the spirit of Disk Inventory X: a cushion treemap where every tile is a file, sized by bytes and colored by type, next to a sortable folder tree, search and filters. It runs in one small container and opens in your browser on localhost.
 
-Scan any directory (a mounted volume, a server, your whole home dir) and explore it in a browser with an interactive treemap, file-type breakdown, and detail inspector. Runs as a single Docker container. No GUI toolkit, no platform lock-in.
+The treemap starts drawing within a second and fills in while the scan runs: big folders appear first as coarse blocks, details arrive as the walk goes deeper.
 
-![placeholder — screenshot goes here once UI ships](docs/screenshot.png)
-
-## Why
-
-Disk Inventory X was brilliant — a treemap where every pixel is a byte, every color is a file type, and the biggest offenders in your storage jump out at a glance. But:
-
-- It is Cocoa/Carbon-era macOS only.
-- It hasn't seen a real update in years.
-- It can't scan remote filesystems, NAS mounts, or containers from a browser.
-
-**Storage Liberator** keeps the ideas — treemap, kind statistics, synchronized selection, inspector — and drops them into a web UI backed by a fast Go scanner in a container.
-
-## Features (target)
-
-- [ ] Treemap visualization sized by bytes, colored by file type
-- [ ] Folder tree navigator (left panel)
-- [ ] Kind statistics / file-type breakdown (right panel)
-- [ ] Synchronized selection across all three panels
-- [ ] Inspector with path, size, mtime, kind, permissions
-- [ ] Streaming scan progress (WebSocket)
-- [ ] Re-scan subtree without rescanning the whole volume
-- [ ] "Show in treemap" from kind list (iTunes-style filter)
-- [ ] Read-only by design — never writes to the scanned volume
-
-## Quickstart
+## Run it
 
 ```bash
-docker run --rm \
-  -p 8080:8080 \
-  -v "$HOME:/scan:ro" \
-  ghcr.io/rutgerhofste/storage-liberator:latest
+docker compose up --build
 ```
 
-Then open <http://localhost:8080> and hit **Scan `/scan`**.
+Then open <http://localhost:8080>. The compose file mounts your home folder read-only at `/scan` and binds the UI to `127.0.0.1` only.
 
-To scan a different path, change the volume mount. To scan your whole machine on macOS:
+Without compose:
 
 ```bash
-docker run --rm -p 8080:8080 -v /:/scan:ro ghcr.io/rutgerhofste/storage-liberator:latest
+docker build -t storage-liberator .
+docker run --rm --read-only -p 127.0.0.1:8080:8080 \
+  -e HOST_ROOT="$HOME" -v "$HOME:/scan:ro" storage-liberator
 ```
 
-(Docker Desktop may need "Full Disk Access" for this to be meaningful.)
+`HOST_ROOT` tells the UI where `/scan` lives on your machine, so copied paths and "Show in Finder" point at real paths.
 
-## docker-compose
+### Faster on a Mac: run the binary directly
 
-```yaml
-services:
-  storage-liberator:
-    image: ghcr.io/rutgerhofste/storage-liberator:latest
-    ports:
-      - "8080:8080"
-    volumes:
-      - /:/scan:ro
-    restart: unless-stopped
+Docker on macOS reads the mounted folder through a VM file share, which is the bottleneck, not the scanner. Measured on one MacBook (M-series, 2.1 million files):
+
+| How | Scan time |
+|---|---|
+| Native binary | 25 s |
+| Docker Desktop | 7 min 19 s |
+
+```bash
+go build -o storage-liberator ./cmd/server
+./storage-liberator --root "$HOME"      # UI on http://127.0.0.1:8080
 ```
+
+On Linux (servers, NAS) Docker has no such penalty.
+
+## What you get
+
+- **Treemap**: squarified layout with cushion shading, rendered per pixel on a canvas. Hover for details, click to select, double-click to zoom into a folder, Backspace to go up.
+- **Folder tree**: the classic list next to the map, with size, share of parent, file count and date. Sort by any column. Selecting a tile reveals it in the tree and the other way round.
+- **Search and filters**: name search, file type, minimum size, "untouched for 30 days / 1 year / 3 years", files only. Matches light up in the treemap; the rest dims. Results list the largest matches first.
+- **File types**: totals per category and per extension. Click a category to filter.
+- **Show in Finder / Copy path**: a browser cannot open Finder, so this copies an `open -R '<path>'` command to paste in Terminal.
+- **Copy for AI**: copies the largest items as plain text (path, size, type, date) for an assistant to advise on what can go. File contents are never read, so they can never be shared.
+
+## Privacy and safety
+
+- Read-only. The scanner only lists directories and reads metadata; it never opens a file's contents and has no code path that writes, moves or deletes.
+- No network calls out. No telemetry, no fonts or scripts from CDNs.
+- The UI listens on localhost only.
+- Cloud-drive folders under `Library/CloudStorage` (Google Drive, OneDrive, Dropbox) are skipped by default, because walking them makes macOS ask for permission per provider and may wake the sync clients. Change with `EXCLUDE` (comma-separated paths under the root, empty to scan everything).
+- Folders the process may not read are counted as "unreadable" in the status bar. On a Mac, give Docker Desktop (or your terminal, for the native binary) Full Disk Access to include Photos, Mail and similar protected folders.
+
+## API
+
+All JSON unless noted. `path` is relative to the scan root, e.g. `/Documents`.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/status` | Scan progress, totals, heap use |
+| `POST /api/rescan` | Start a new scan when the last one is done |
+| `GET /api/tree?path=&cells=` | Subtree pruned to what fits `cells` tiles; cut-off items merge into one "small items" tile per folder |
+| `GET /api/children?path=&sort=` | Direct children, sorted by `size`, `name`, `files` or `mtime` (prefix `-` to reverse) |
+| `GET /api/search?path=&q=&kind=&min=&olderDays=&type=files&limit=` | Largest matching files and folders |
+| `GET /api/kinds?path=` | Bytes and counts per extension |
+| `GET /api/export?...` | Plain-text list for an AI assistant; same filters as search |
+| `GET /api/categories` | File categories and colors |
 
 ## Development
 
 ```bash
-# Backend (Go)
-cd backend && go run ./cmd/server --root ./testdata
-
-# Frontend (SvelteKit)
-cd frontend && pnpm install && pnpm dev
+go test -race ./...
+go run ./cmd/server --root ~/some/folder
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full stack layout.
+The UI is plain HTML, CSS and JavaScript in `web/static`, embedded into the binary. There is no frontend build step.
 
-## Non-goals
-
-- File deletion from the UI. This is a viewer, not a file manager. Delete with your own tools, at your own risk.
-- Writing to the scanned volume. Ever.
-- Real-time FS watching. Scans are snapshots; re-scan when you want fresh data.
-
-## Credits
-
-Inspired by **Disk Inventory X** by Tjark Derlien, which was itself inspired by [WinDirStat](https://windirstat.net/) / [KDirStat](https://kdirstat.sourceforge.net/). This project is an independent reimplementation — no code from DIX is used.
-
-## License
-
-MIT
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how it fits together.

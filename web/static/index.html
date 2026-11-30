@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Storage Liberator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23001d21'/%3E%3Crect x='2' y='2' width='7' height='12' rx='1' fill='%239b99ff'/%3E%3Crect x='10' y='2' width='4' height='7' rx='1' fill='%2334d399'/%3E%3Crect x='10' y='10' width='4' height='4' rx='1' fill='%23ffb347'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/murecho-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Storage Liberator</div>
+  <nav class="crumbs" id="crumbs" aria-label="Current folder"></nav>
+  <div class="status" id="status" role="status"><span class="dot"></span><span id="status-text">Connecting…</span></div>
+  <button class="btn" id="rescan" type="button" title="Scan the disk again">Rescan</button>
+</header>
+
+<section class="toolbar" aria-label="Search and filters">
+  <label class="search">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    <input id="q" type="search" placeholder="Search names  ( / )" autocomplete="off" spellcheck="false">
+  </label>
+  <select id="f-kind" aria-label="File type"><option value="">All types</option></select>
+  <select id="f-min" aria-label="Minimum size">
+    <option value="0">Any size</option>
+    <option value="10000000">≥ 10 MB</option>
+    <option value="100000000">≥ 100 MB</option>
+    <option value="1000000000">≥ 1 GB</option>
+    <option value="10000000000">≥ 10 GB</option>
+  </select>
+  <select id="f-age" aria-label="Last modified">
+    <option value="0">Any age</option>
+    <option value="30">Untouched 30+ days</option>
+    <option value="365">Untouched 1+ year</option>
+    <option value="1095">Untouched 3+ years</option>
+  </select>
+  <label class="check"><input id="f-files" type="checkbox"> Files only</label>
+  <button class="btn ghost" id="clear" type="button" hidden>Clear filters</button>
+  <span class="spacer"></span>
+  <button class="btn" id="copy-ai" type="button" title="Copy names, sizes, types and dates of the largest items (no file contents)">Copy for AI</button>
+</section>
+
+<main class="panes">
+  <section class="pane list-pane" aria-label="Folder list">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-tree" aria-selected="true" type="button">Folders</button>
+      <button role="tab" id="tab-results" aria-selected="false" type="button">Results <span id="results-count"></span></button>
+    </div>
+    <div class="thead" id="thead">
+      <button type="button" data-sort="name" class="c-name">Name</button>
+      <button type="button" data-sort="size" class="c-size">Size</button>
+      <span class="c-pct">%</span>
+      <button type="button" data-sort="files" class="c-files">Files</button>
+      <button type="button" data-sort="mtime" class="c-date">Modified</button>
+    </div>
+    <div class="rows" id="rows" tabindex="0"><div class="spacer-rows" id="rows-spacer"></div></div>
+  </section>
+
+  <section class="pane map-pane" aria-label="Treemap">
+    <div class="map" id="map">
+      <canvas id="tm"></canvas>
+      <canvas id="tm-overlay"></canvas>
+      <div class="map-empty" id="map-empty" hidden>Nothing here yet</div>
+    </div>
+  </section>
+
+  <aside class="pane kinds-pane" aria-label="File types">
+    <h2>File types</h2>
+    <div id="cats"></div>
+    <h3>Extensions</h3>
+    <div class="exts" id="exts"></div>
+  </aside>
+</main>
+
+<footer class="inspector" id="inspector">
+  <span class="swatch" id="i-swatch"></span>
+  <div class="i-main">
+    <div class="i-name" id="i-name">Hover or click a tile</div>
+    <div class="i-path" id="i-path">Double-click a folder to zoom in. Backspace goes up.</div>
+  </div>
+  <dl class="i-facts">
+    <div><dt>Size</dt><dd id="i-size">–</dd></div>
+    <div><dt>Files</dt><dd id="i-files">–</dd></div>
+    <div><dt>Modified</dt><dd id="i-date">–</dd></div>
+    <div><dt>Type</dt><dd id="i-kind">–</dd></div>
+  </dl>
+  <div class="i-actions">
+    <button class="btn" id="a-zoom" type="button" disabled>Zoom in</button>
+    <button class="btn" id="a-path" type="button" disabled>Copy path</button>
+    <button class="btn primary" id="a-finder" type="button" disabled title="Copies an 'open -R' command; paste it in Terminal">Show in Finder</button>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="treemap.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
