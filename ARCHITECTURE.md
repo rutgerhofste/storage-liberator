@@ -1,146 +1,56 @@
 # Architecture
 
-## High-level
+## Goal of v1 (done when)
+
+A working viewer, tested on a real home folder of about 2 million files:
+
+- scan streams into the UI, so the treemap shows coarse blocks within a second and sharpens as the walk goes deeper;
+- treemap, folder tree, file-type panel and inspector stay in sync;
+- search, filters and sorting work across the whole scan;
+- one container on localhost, read-only, no outbound network;
+- an export for AI assistants with names, sizes, types and dates only.
+
+## Shape
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    Docker container                         │
-│                                                             │
-│   ┌──────────────────┐         ┌────────────────────────┐  │
-│   │  Go backend      │ ◀─HTTP─▶│  SvelteKit frontend    │  │
-│   │  (scanner + API) │ ◀─WS───▶│  (treemap + panels)    │  │
-│   └────────┬─────────┘         └────────────────────────┘  │
-│            │                                                │
-│            │ read-only                                      │
-│            ▼                                                │
-│        /scan  ◀── bind-mounted from host                    │
-└─────────────────────────────────────────────────────────────┘
+host folder ──(read-only mount)──▶ scanner ──▶ in-memory tree ──▶ HTTP API ──▶ browser (localhost)
+                                    workers      atomic sizes       JSON          canvas treemap
 ```
 
-Single container, single port. The Go binary serves the compiled Svelte bundle as static assets and exposes a JSON/WebSocket API under `/api`.
+One Go binary. It serves the UI from `web/static` via `go:embed` and a JSON API under `/api`. Standard library only.
 
-## Why this stack
+## Scanner (`internal/scan`)
 
-| Concern | Choice | Reason |
-|---|---|---|
-| FS walk | Go | `filepath.WalkDir` + goroutines, small static binary, no libc headaches in `scratch`/`distroless` image |
-| API | Go stdlib `net/http` + `gorilla/websocket` | No framework needed for this surface |
-| Frontend | SvelteKit | Small bundle, good DX, server-less build fits a static-asset container |
-| Treemap | D3 `d3-hierarchy.treemap` | Battle-tested squarified layout; we render to Canvas not SVG so 100k+ nodes stay smooth |
-| Container | Multi-stage, distroless base | Small image, no shell, read-only rootfs friendly |
+- A FIFO work queue of directories and `4 × CPU` workers. FIFO makes the walk breadth-first, so every top-level folder starts growing early; that is what makes the first treemap frames useful.
+- Each worker reads one directory with `ReadDir` (unsorted) and `lstat`s its entries. Sizes are allocated blocks × 512, like `du`. Symlinks are not followed. Hard links are counted once per `(dev, inode)`.
+- Sizes and file counts are `atomic.Int64` on each node. When a directory is read, its total is added to every ancestor, so folder sizes are always "what has been seen so far" and can be read at any moment without locks.
+- A directory's children slice is published once, before an atomic `listed` flag is set. Readers only touch children after seeing the flag.
+- `Lookup` walks the in-memory tree only, so API paths can never reach the filesystem, and `..` is rejected.
+- Excluded paths (default `Library/CloudStorage`) appear as empty folders and are never opened.
 
-Rust was considered for the scanner. Go won on build simplicity and the fact that filesystem I/O, not CPU, is the bottleneck.
+Measured: 2.1 M files and 277 k folders in 25 s natively on an M-series Mac; about 175 bytes of heap per node (415 MB for 2.36 M nodes).
 
-## Backend
+## API (`internal/api`)
 
-### Layout
+- The UI polls `/api/status` and `/api/tree` every second while a scan runs. Polling instead of a socket keeps the server stateless and needs no dependency; one tree request takes about 0.1 s on 2 M files.
+- `/api/tree` prunes by size: nothing smaller than `total / cells` is sent, and what is cut away becomes one "small items" tile per folder. The payload is bounded by screen area (about 25 k nodes, 1.4 MB for a full-screen map), not by file count.
+- `/api/search` and `/api/export` walk the subtree with a min-heap of the N largest matches, so memory stays O(N).
+- File categories live in `kinds.go` and are served to the UI, so server filters and UI colors cannot drift apart.
 
-```
-backend/
-  cmd/server/          main.go — wires scanner + HTTP
-  internal/
-    scan/              walker, size aggregation, kind detection
-    api/               HTTP + WS handlers
-    tree/              in-memory node tree, JSON serialization
-    kind/              extension → category map
-  testdata/
-```
+## UI (`web/static`)
 
-### Scanner
+Plain HTML, CSS and JavaScript, no build step.
 
-- `filepath.WalkDir` on a worker goroutine, emitting `ScanEvent`s on a buffered channel.
-- One `Node` per directory entry. Children are a slice (not a map) — cache-friendly for the treemap layout.
-- Sizes are `int64` in bytes. We store `SizeOnDisk` (stat-based) not `apparent size`; on macOS/Linux that's `stat.Blocks * 512`.
-- Symlinks are not followed. Hardlinks are counted once per inode (track `(dev, inode)` in a `sync.Map`).
-- Hidden-file filter is applied at read time, not scan time — the scanner sees everything, the UI toggles visibility.
+- `treemap.js`: squarified layout (Bruls, Huizing, van Wijk) and cushion shading (van Wijk & van de Wetering). Shading is computed per pixel into one `ImageData` buffer, so render cost depends on canvas size, not tile count. Hover, selection and filter dimming are drawn on a second canvas on top, so they never trigger a re-render of the shading.
+- `app.js`: state, polling, the virtualized folder tree, results list, file-type panel, inspector and keyboard shortcuts.
+- Colors and type come from the Pantalytics brand tokens (dark teal ground, lavender accent, Murecho), without any logo or name. Light and dark follow the OS.
 
-### API surface
+## Docker on macOS
 
-```
-POST /api/scans                 { root: "/scan/Users/rutger" }    → { scanId }
-GET  /api/scans/:id             → scan metadata + status
-GET  /api/scans/:id/tree        → full node tree (paginated by depth)
-GET  /api/scans/:id/node/:path  → subtree for drill-down
-GET  /api/scans/:id/kinds       → { "mp3": { count, bytes }, ... }
-WS   /api/scans/:id/events      → progress stream: { scanned, bytes, currentPath }
-DELETE /api/scans/:id           → free the tree from memory
-```
+Docker Desktop shares host folders with its Linux VM over a file-sharing layer. Every `lstat` crosses it, so a 2 M-file home scan took 7 min 19 s in Docker against 25 s natively, and more workers do not help (11.5 s at 16 and at 64 workers on a 250 k-file folder, against 1.4 s natively). The README offers the native binary as the fast path on a Mac; on Linux the container runs at native speed.
 
-A scan lives in memory for the lifetime of the process. Restarting the container clears all scans. Good enough for v1; persistent scan history is a later concern.
+## Out of scope
 
-### Concurrency model
-
-Single-writer, many-reader. The walker is one goroutine that builds the tree. HTTP handlers read it under an `RWMutex`. Once the walk finishes, the tree is effectively immutable and the mutex becomes uncontended.
-
-## Frontend
-
-### Layout
-
-```
-frontend/
-  src/
-    routes/               SvelteKit routes (/, /scan/[id])
-    lib/
-      treemap/            Canvas treemap renderer
-      api/                typed client for the Go API
-      stores/             Svelte stores for selection, scan state
-      panels/             FolderTree.svelte, KindList.svelte, Inspector.svelte
-```
-
-### The three panels
-
-Mirror the Disk Inventory X layout:
-
-| Panel | What it is | Driven by |
-|---|---|---|
-| Left | Folder tree (lazy) | `GET /api/scans/:id/node/:path` on expand |
-| Center | Treemap (Canvas) | In-memory subtree from the currently-selected folder |
-| Right | Kind list with bars | `GET /api/scans/:id/kinds` |
-
-All three are bound to one Svelte store: `selection`. Clicking a tile in the treemap updates the folder tree and highlights the kind. Clicking a kind filters the treemap.
-
-### Treemap
-
-- `d3-hierarchy.treemap().tile(d3.treemapSquarify.ratio(1))` for layout.
-- Render to `<canvas>`. One `requestAnimationFrame` per interaction — no per-rect DOM nodes.
-- Color by kind (stable hash of extension → HSL). User can switch to "heatmap by age" later.
-- Hit testing: keep the layout rects in a flat array, binary-search by x,y.
-- A threshold (default: tiles < 2px on the longest side) collapses into an aggregated "small files" rect. Prevents 100k useless 1px tiles.
-
-## Container
-
-Multi-stage `Dockerfile`:
-
-1. **build-frontend** — `node:20-alpine`, `pnpm build`, outputs to `frontend/build`.
-2. **build-backend** — `golang:1.22-alpine`, `CGO_ENABLED=0 go build -ldflags="-s -w"`, embeds `frontend/build` via `//go:embed`.
-3. **runtime** — `gcr.io/distroless/static-debian12:nonroot`, copy the binary, `ENTRYPOINT ["/server"]`.
-
-Image target: < 20 MB.
-
-The container runs as a non-root user. `/scan` is expected to be bind-mounted read-only; the scanner opens files with `O_RDONLY` regardless.
-
-## Security & privacy
-
-- Read-only mount is a convention, not a lock — but the scanner never calls `Write`, `Rename`, `Remove`, or `Create`. Ever. Greppable and reviewed.
-- No telemetry. No outbound HTTP.
-- The API has no auth in v1. It binds to `127.0.0.1` by default when run on the host, or to the container's network otherwise. Putting this on a public interface is on you.
-- Path traversal: API paths are validated to be under the configured `--root`. `..` is rejected.
-
-## Performance targets
-
-| Scenario | Target |
-|---|---|
-| 1M files, spinning HDD | Scan in < 5 min, stream progress throughout |
-| 1M files, NVMe SSD | Scan in < 30 s |
-| Treemap render, 50k visible tiles | < 16 ms per frame after initial layout |
-| Memory | ~200 bytes per node → 1M files ≈ 200 MB |
-
-If memory becomes the bottleneck before speed does, the next step is string interning for paths and a flat-array arena for nodes. Not v1.
-
-## Out of scope (explicit)
-
-- File operations (delete, move, rename). Viewer only.
-- Cloud storage (S3, GCS). Local filesystem only.
-- User accounts, sharing, multi-tenancy.
-- Electron or a native wrapper. The browser IS the UI.
-- Real-time inotify/FSEvents monitoring.
+- Deleting, moving or renaming files. This is a viewer.
+- Cloud or network storage clients. Mount what you want to scan.
+- Watching the filesystem for changes. Rescan instead.
