@@ -47,7 +47,7 @@ Plain HTML, CSS and JavaScript, no build step.
 
 ## Docker on macOS
 
-Docker Desktop shares host folders with its Linux VM over a file-sharing layer. Every `lstat` crosses it, so a 2 M-file home scan took 7 min 19 s in Docker against 25 s natively, and more workers do not help (11.5 s at 16 and at 64 workers on a 250 k-file folder, against 1.4 s natively). The README offers the native binary as the fast path on a Mac; on Linux the container runs at native speed.
+Docker Desktop shares host folders with its Linux VM over a file-sharing layer. Every `lstat` crosses it, so a 2 M-file home scan took 7 min 19 s in Docker against 25 s natively, and more workers do not help (11.5 s at 16 and at 64 workers on a 250 k-file folder, against 1.4 s natively). So the README splits the routes: the binary on a Mac, Docker on Linux, servers and NAS, where the container runs at native speed.
 
 ## Out of scope
 
